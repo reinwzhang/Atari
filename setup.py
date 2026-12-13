@@ -1,9 +1,7 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
+"""Minimal setuptools shim (configuration lives in pyproject.toml)."""
 
-from distutils.core import setup
+from setuptools import setup
 
-setup(
-    name='Atari Play',
-    version='1.0',
-    description='Library for Deep Reinforcement Learning Project 2',
-    packages=['deeprl_p2'])
+if __name__ == "__main__":
+    setup()

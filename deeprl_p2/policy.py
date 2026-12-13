@@ -1,143 +1,210 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Created on Wed Oct 24 20:08:58 2018
+"""Action-selection policies for exploration and exploitation."""
 
-@author: rein9
-"""
-'''
-def different policies for different stage of training/test
-'''
-# =============================================================================
+from __future__ import annotations
+
+from typing import Callable, Optional
+
 import numpy as np
-# =============================================================================
+
+
+def _flatten_1d(values: np.ndarray) -> np.ndarray:
+    arr = np.asarray(values)
+    if arr.ndim == 2 and arr.shape[0] == 1:
+        return arr[0]
+    if arr.ndim == 1:
+        return arr
+    raise ValueError(f"Expected 1D or (1, N) array, got shape {arr.shape}")
+
 
 class Policy:
-    """Base class representing an MDP policy.
-    """
+    """Base class representing an MDP policy."""
 
-    def select_action(self, **kwargs):
-        raise NotImplementedError('This method should be overriden.')
+    def select_action(self, **kwargs) -> int:
+        raise NotImplementedError("This method should be overridden.")
+
+    def select_action_lazy(self, q_values_fn: Callable[[], np.ndarray]) -> int:
+        """Select action, invoking ``q_values_fn()`` only when Q-values are needed.
+
+        Avoids redundant CNN forward passes during burn-in and random
+        epsilon-greedy exploration steps.
+        """
+        return self.select_action(q_values_fn())
 
 
 class UniformRandomPolicy(Policy):
-    """Chooses a discrete action with uniform random probability.
-    """
-    def __init__(self, num_actions):
-        assert num_actions >= 1
-        self.num_actions = num_actions
+    """Chooses a discrete action with uniform random probability."""
 
-    def select_action(self, q_values, **kwargs):
-        """Return a random action index.
-        """
-        return np.random.randint(0, self.num_actions)
+    def __init__(self, num_actions: int, seed: Optional[int] = None) -> None:
+        if num_actions < 1:
+            raise ValueError("num_actions must be >= 1")
+        self.num_actions = int(num_actions)
+        self.rng = np.random.default_rng(seed)
 
-    def get_config(self):  # noqa: D102
-        return {'num_actions': self.num_actions}
+    def select_action_lazy(self, q_values_fn: Callable[[], np.ndarray]) -> int:
+        return int(self.rng.integers(0, self.num_actions))
+
+    def select_action(self, q_values: Optional[np.ndarray] = None, **kwargs) -> int:
+        """Return a uniform random action index."""
+        return int(self.rng.integers(0, self.num_actions))
+
+    def get_config(self) -> dict:
+        return {"num_actions": self.num_actions}
+
 
 class GreedyPolicy(Policy):
-    """Always returns best action according to Q-values.
-    """
-    def select_action(self, q_values, **kwargs):  # noqa: D102
-        return np.argmax(q_values)
+    """Always returns the best action according to Q-values."""
+
+    def select_action(self, q_values: np.ndarray, **kwargs) -> int:
+        q = _flatten_1d(q_values)
+        return int(np.argmax(q))
 
 
 class GreedyEpsilonPolicy(Policy):
-    """Selects greedy action or with some probability a random action.
-    With probability epsilon choose a random action. Otherwise choose the greedy action.
-    """
-    def __init__(self, num_actions, epsilon=0.05):
-        assert num_actions >= 1
-        self.num_actions = num_actions
-        self.epsilon = epsilon
+    """Selects a random action with probability epsilon, else the greedy action."""
 
-    def select_action(self, q_values, **kwargs):
-        """Run Greedy-Epsilon for the given Q-values.
-        """
-        assert self.num_actions == q_values.shape[1]
+    def __init__(
+        self,
+        num_actions: int,
+        epsilon: float = 0.05,
+        seed: Optional[int] = None,
+    ) -> None:
+        if num_actions < 1:
+            raise ValueError("num_actions must be >= 1")
+        if not 0.0 <= epsilon <= 1.0:
+            raise ValueError("epsilon must be in [0, 1]")
+        self.num_actions = int(num_actions)
+        self.epsilon = float(epsilon)
+        self.rng = np.random.default_rng(seed)
 
-        greedy_action = np.argmax(q_values)
-        if np.random.random() >= self.epsilon:
-            return greedy_action
+    def select_action_lazy(self, q_values_fn: Callable[[], np.ndarray]) -> int:
+        if self.rng.random() < self.epsilon:
+            return int(self.rng.integers(0, self.num_actions))
+        q = _flatten_1d(q_values_fn())
+        if q.shape[0] != self.num_actions:
+            raise ValueError(
+                f"Expected {self.num_actions} Q-values, got {q.shape[0]}"
+            )
+        return int(np.argmax(q))
 
-        action = np.random.randint(0, self.num_actions)
-        return action
-
+    def select_action(self, q_values: np.ndarray, **kwargs) -> int:
+        q = _flatten_1d(q_values)
+        if q.shape[0] != self.num_actions:
+            raise ValueError(
+                f"Expected {self.num_actions} Q-values, got {q.shape[0]}"
+            )
+        if self.rng.random() < self.epsilon:
+            return int(self.rng.integers(0, self.num_actions))
+        return int(np.argmax(q))
 
 
 class LinearDecayGreedyEpsilonPolicy(Policy):
-    """Policy with a parameter that decays linearly.
-    Like GreedyEpsilonPolicy but the epsilon decays from a start value to an end value over k steps.
-    """
-    def __init__(self, num_actions, start_value=0.999, end_value=0.1,
-                 num_steps=1000000):
-        assert num_actions >= 1
-        self.num_actions = num_actions
-        self.start_value = start_value
-        self.end_value = end_value
-        self.num_steps = num_steps
+    """Epsilon-greedy policy whose epsilon decays linearly over num_steps."""
 
-        self.steps = 0.0
+    def __init__(
+        self,
+        num_actions: int,
+        start_value: float = 1.0,
+        end_value: float = 0.1,
+        num_steps: int = 1_000_000,
+        seed: Optional[int] = None,
+    ) -> None:
+        if num_actions < 1:
+            raise ValueError("num_actions must be >= 1")
+        if num_steps < 1:
+            raise ValueError("num_steps must be >= 1")
+        self.num_actions = int(num_actions)
+        self.start_value = float(start_value)
+        self.end_value = float(end_value)
+        self.num_steps = int(num_steps)
+        self.rng = np.random.default_rng(seed)
+        self.steps = 0
 
-    def select_action(self, q_values, **kwargs):
-        """Decay parameter and select action.
-        """
-        assert self.num_actions == q_values.shape[1]
+    @property
+    def current_epsilon(self) -> float:
+        frac = min(self.steps / self.num_steps, 1.0)
+        return self.start_value + frac * (self.end_value - self.start_value)
 
-        epsilon = self.start_value + (self.steps / self.num_steps) * (self.end_value - self.start_value)
+    def _step_epsilon(self) -> float:
+        eps = self.current_epsilon
         if self.steps < self.num_steps:
-            self.steps += 1.0
+            self.steps += 1
+        return eps
 
-        greedy_action = np.argmax(q_values)
-        if np.random.random() >= epsilon:
-            return greedy_action
+    def select_action_lazy(self, q_values_fn: Callable[[], np.ndarray]) -> int:
+        eps = self._step_epsilon()
+        if self.rng.random() < eps:
+            return int(self.rng.integers(0, self.num_actions))
+        q = _flatten_1d(q_values_fn())
+        if q.shape[0] != self.num_actions:
+            raise ValueError(
+                f"Expected {self.num_actions} Q-values, got {q.shape[0]}"
+            )
+        return int(np.argmax(q))
 
-        action = np.random.randint(0, self.num_actions)
-        return action
+    def select_action(self, q_values: np.ndarray, **kwargs) -> int:
+        q = _flatten_1d(q_values)
+        if q.shape[0] != self.num_actions:
+            raise ValueError(
+                f"Expected {self.num_actions} Q-values, got {q.shape[0]}"
+            )
+        eps = self._step_epsilon()
+        if self.rng.random() < eps:
+            return int(self.rng.integers(0, self.num_actions))
+        return int(np.argmax(q))
 
+    def reset(self) -> None:
+        """Reset decay schedule back to start_value."""
+        self.steps = 0
 
-    def reset(self):
-        """Start the decay over at the start value."""
-        self.steps = 0.0
 
 class SoftmaxPolicy(Policy):
-    """ Implement softmax policy for multinimial distribution
-    Simple Policy
-    - takes action according to the pobability distribution
-    """
-    def __init__(self, num_actions):
-        assert num_actions >= 1
-        self.num_actions = num_actions
+    """Samples actions according to a categorical probability distribution."""
 
-    def select_action(self, probs):
-        """Return the selected action
-        # Arguments
-            probs (np.ndarray) : Probabilty for each action
-        # Returns
-            action
-        """
-        action = np.random.choice(range(self.num_actions), p=probs)
-        return action
+    def __init__(self, num_actions: int, seed: Optional[int] = None) -> None:
+        if num_actions < 1:
+            raise ValueError("num_actions must be >= 1")
+        self.num_actions = int(num_actions)
+        self.rng = np.random.default_rng(seed)
+
+    def select_action(self, probs: np.ndarray, **kwargs) -> int:
+        p = _flatten_1d(probs).astype(np.float64)
+        if p.shape[0] != self.num_actions:
+            raise ValueError(
+                f"Expected {self.num_actions} probabilities, got {p.shape[0]}"
+            )
+        p = p / np.sum(p)
+        return int(self.rng.choice(self.num_actions, p=p))
+
 
 class BoltzmannQPolicy(Policy):
-    """Implement the Boltzmann Q Policy
-    Boltzmann Q Policy builds a probability law on q values and returns
-    an action selected randomly according to this law.
-    """
-    def __init__(self, num_actions, tau=1., clip=(-500., 500.)):
-        super(BoltzmannQPolicy, self).__init__()
-        assert num_actions >= 1
-        self.num_actions = num_actions
-        self.tau = tau
-        self.clip = clip
+    """Boltzmann (softmax) Q-value exploration policy with temperature tau."""
 
-    def select_action(self, q_values):
-        assert self.num_actions == q_values.shape[1]
-        q_values = q_values.astype('float32')
-        
-        exp_values = np.exp(np.clip(q_values / self.tau, self.clip[0], self.clip[1]))
+    def __init__(
+        self,
+        num_actions: int,
+        tau: float = 1.0,
+        clip: tuple = (-500.0, 500.0),
+        seed: Optional[int] = None,
+    ) -> None:
+        super().__init__()
+        if num_actions < 1:
+            raise ValueError("num_actions must be >= 1")
+        if tau <= 0:
+            raise ValueError("tau must be > 0")
+        self.num_actions = int(num_actions)
+        self.tau = float(tau)
+        self.clip = clip
+        self.rng = np.random.default_rng(seed)
+
+    def select_action(self, q_values: np.ndarray, **kwargs) -> int:
+        q = _flatten_1d(q_values).astype(np.float64)
+        if q.shape[0] != self.num_actions:
+            raise ValueError(
+                f"Expected {self.num_actions} Q-values, got {q.shape[0]}"
+            )
+        scaled = np.clip((q - np.max(q)) / self.tau, self.clip[0], self.clip[1])
+        exp_values = np.exp(scaled)
         probs = exp_values / np.sum(exp_values)
-        action = np.random.choice(range(self.num_actions), p = probs)
-        return action
-        
-        
+        return int(self.rng.choice(self.num_actions, p=probs))

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atari-dqn"
+version = "2.0.0"
+description = "Deep Q-Network (DQN, Double DQN, Dueling DQN) library for Atari environments"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "ale-py>=0.10",
+    "gymnasium>=1.0",
+    "h5py>=3.10",
+    "keras>=3.0",
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "tensorflow>=2.16",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+video = [
+    "moviepy>=1.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["deeprl_p2*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

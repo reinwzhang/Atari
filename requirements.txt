@@ -1,13 +1,8 @@
-attrs
-gym
-h5py
-keras
-tensorflow
-matplotlib
-numpy
-pillow
-protobuf>=3.0
-pydot-ng
-scipy
-semver
+ale-py>=0.10
+gymnasium>=1.0
+h5py>=3.10
+keras>=3.0
+numpy>=1.26
+pillow>=10.0
+tensorflow>=2.16
 -e .
